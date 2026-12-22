@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Oficina\Inventory\Interfaces\Http;
 
+use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Oficina\Inventory\Application\InventoryItemView;
 
@@ -15,7 +16,7 @@ final class InventoryItemResource extends JsonResource
     /**
      * @return array{id: string, sku: string, name: string, description: string|null, manufacturer: string|null, type: string, unit: string, price: string, price_cents: int, physical_quantity: string, reserved_quantity: string, available_quantity: string, minimum_quantity: string, below_minimum: bool, active: bool}
      */
-    public function toArray($request): array
+    public function toArray(Request $request): array
     {
         return [
             'id' => $this->resource->id,
