@@ -1,18 +1,20 @@
 # 🔧 Oficina API — Sistema Integrado de Atendimento e Execução de Serviços
 
-> Tech Challenge — **SOAT (Software Architecture) · Fase 1**
+> Tech Challenge — **SOAT (Software Architecture) · Fase 2**
 
-![CI](https://github.com/femedinat/soat-oficina-api/actions/workflows/ci.yml/badge.svg)
+![CI/CD](https://github.com/femedinat/soat-oficina-api/actions/workflows/ci.yml/badge.svg)
 
 ## Objetivo
-MVP do back-end de uma oficina mecânica de médio porte: gestão de **ordens de serviço**, **clientes**,
-**veículos**, **serviços** e **peças/insumos com controle de estoque**, com acompanhamento de status
-pelo cliente e aprovação de orçamento via API.
+Evoluir o sistema de gestão de oficina mecânica (**ordens de serviço**, **clientes**, **veículos**, **serviços** e **peças/insumos com controle de estoque**) para garantir **alta disponibilidade**, **resiliência**, **escalabilidade horizontal automática** em horários de pico e **automação completa de build e deploy**, preservando a qualidade arquitetural e a cobertura de testes.
 
 ## Solução
-API RESTful construída em **PHP 8.4** e **Laravel 13** utilizando arquitetura em camadas orientada a **Domain-Driven Design (DDD)**. O sistema separa estritamente as regras de negócio puras (`Domain`) da orquestração de casos de uso (`Application`), persistência transacional em PostgreSQL (`Infrastructure`) e exposição HTTP/OpenAPI (`Interfaces`), garantindo alta testabilidade, validações de domínio ricas (CPF/CNPJ, placas padrão antigo e Mercosul, ciclo de vida de veículos e ordens de serviço) e documentação interativa gerada automaticamente via Scramble.
+API RESTful construída em **PHP 8.4** e **Laravel 13** utilizando arquitetura limpa em camadas orientada a **Domain-Driven Design (DDD)**, containerizada com **Docker** (multi-stage build não-root), orquestrada em **Kubernetes** com **Horizontal Pod Autoscaler (HPA)** por CPU e memória, e entregue continuamente via **GitHub Actions + GitHub Container Registry (GHCR)**.
+
+O sistema separa estritamente as regras de negócio puras (`Domain`) da orquestração de casos de uso (`Application`), persistência transacional em PostgreSQL (`Infrastructure`) e exposição HTTP/OpenAPI (`Interfaces`), mantendo Pods 100% *stateless* (autenticação JWT, `CACHE_STORE=database` e `LOG_CHANNEL=stderr`).
 
 ## Arquitetura
+
+### 1. Componentes da Aplicação (DDD & Clean Architecture)
 Monólito modular em camadas orientado a **Domain-Driven Design**:
 
 ```
@@ -22,6 +24,35 @@ Interfaces (HTTP) → Application (casos de uso) → Domain (regras) ← Infrast
 Cada Bounded Context vive em `src/<Contexto>` com as quatro camadas. O domínio é PHP puro,
 sem dependência do Laravel. Detalhes em [docs/ddd](docs/ddd/README.md).
 
+### 2. Infraestrutura Kubernetes e Fluxo de Deploy (CI/CD)
+Detalhes completos dos manifestos e decisões arquiteturais em [`docs/k8s/README.md`](docs/k8s/README.md) e [`ADR 0002`](docs/adr/0002-orquestracao-kubernetes.md).
+
+```mermaid
+flowchart LR
+    subgraph CICD["Pipeline CI/CD (GitHub Actions)"]
+        Git["Push / PR"] --> Checks["Lint + Larastan + PHPUnit (>=80%) + Trivy FS"]
+        Checks --> Build["Docker Build (prod) + Trivy Image + Push GHCR"]
+        Build --> Deploy["Deploy K8s (Secret + DB/Migrate + Manifestos + Smoke Test)"]
+    end
+
+    subgraph K8S["Cluster Kubernetes (Namespace: oficina)"]
+        Ingress["Ingress / Service (:80)"] --> API["Deployment oficina-api (Nginx :8080 + PHP-FPM :9000)"]
+        HPA["HPA (CPU 70% | Mem 80% | 2..6 Pods)"] -.-> API
+        Cron["CronJob (expire-approvals 15m)"]
+        Migrate["Job (artisan migrate)"]
+        Cfg["ConfigMap & Secret (JWT, DB, Tokens E-mail)"]
+        PG["PostgreSQL 17 (StatefulSet + PVC / Cloud DB)"]
+
+        API --> PG
+        Cron --> PG
+        Migrate --> PG
+        API -.-> Cfg
+    end
+
+    Client["Clientes / Oficina"] --> Ingress
+    Deploy ==> K8S
+```
+
 ## Tecnologias
 | | |
 |---|---|
@@ -30,13 +61,15 @@ sem dependência do Laravel. Detalhes em [docs/ddd](docs/ddd/README.md).
 | Banco | PostgreSQL 17 |
 | Autenticação | JWT (`php-open-source-saver/jwt-auth`) |
 | Documentação da API | OpenAPI 3.1 gerado por Scramble |
-| Testes | PHPUnit + PCOV |
-| Qualidade | Laravel Pint, Larastan |
-| Segurança | Trivy (deps, segredos, misconfig), `composer audit`, Dependabot, secret scanning |
-| Infra | Docker, Docker Compose, Nginx, GitHub Actions |
+| Testes | PHPUnit + PCOV (gate mínimo de 80%) |
+| Qualidade | Laravel Pint, Larastan (nível 6) |
+| Segurança | Trivy (deps, segredos, misconfig e imagem Docker), `composer audit`, Dependabot |
+| Containers & Orquestração | Docker, Docker Compose, Nginx, Kubernetes (Deployments, Services, ConfigMap, Secret, HPA, CronJob, Job, Ingress) |
+| CI/CD & Registry | GitHub Actions, GitHub Container Registry (GHCR) |
 
 ## Pré-requisitos
 - **Docker 24+** e **Docker Compose v2**
+- Para Kubernetes local: **kubectl** + cluster local (**Docker Desktop Kubernetes**, **Minikube** ou **Kind**) com `metrics-server`
 - Opcional: `make` (nativo no Linux/macOS ou via **WSL2** no Windows)
 - Opcional (para rodar fora do container): **PHP 8.4+** (com extensão `pdo_pgsql`) e **Composer 2+** (ex.: Laravel Herd)
 
@@ -92,6 +125,45 @@ Se preferir rodar comandos `php artisan` diretamente no terminal do sistema oper
    ```powershell
    php artisan serve --port=8080
    ```
+
+## Deploy em Kubernetes (Passo a Passo)
+
+Os manifestos declarativos estão em [`k8s/`](k8s/) e o guia completo (incluindo `metrics-server`, variáveis de `Secret` e configuração do CI/CD) está em **[`docs/k8s/README.md`](docs/k8s/README.md)**.
+
+### Opção 1 — Com `make` (Linux/macOS/WSL2)
+```bash
+make k8s-build      # constrói a imagem de produção (--target prod)
+make k8s-up         # aplica Namespace, ConfigMap, Secret, Postgres, Migrations, API, HPA e CronJob
+make k8s-status     # exibe Pods, Services, HPA, CronJob e PVC
+kubectl port-forward svc/oficina-api 8080:80 -n oficina
+```
+
+### Opção 2 — Com `kubectl` / PowerShell (Windows)
+```powershell
+docker build --target prod -f docker/php/Dockerfile -t ghcr.io/femedinat/soat-oficina-api:1.0.0 .
+
+kubectl apply -f k8s/namespace.yaml -f k8s/configmap.yaml
+# Crie o Secret local (veja o modelo em k8s/secret.example.yaml ou o comando em docs/k8s/README.md)
+kubectl apply -f k8s/postgres.yaml
+kubectl rollout status statefulset/oficina-postgres -n oficina --timeout=120s
+
+kubectl apply -f k8s/job-migrate.yaml
+kubectl wait --for=condition=complete job/oficina-migrate -n oficina --timeout=120s
+
+kubectl apply -f k8s/deployment.yaml -f k8s/service.yaml -f k8s/hpa.yaml -f k8s/cronjob-scheduler.yaml -f k8s/ingress.yaml
+kubectl rollout status deployment/oficina-api -n oficina --timeout=180s
+
+kubectl port-forward svc/oficina-api 8080:80 -n oficina
+```
+
+### Simulação de carga para validar o HPA
+```bash
+# Terminal 1: acompanhar escalonamento automático (2 -> 6 Pods)
+kubectl get hpa oficina-api-hpa -n oficina -w
+
+# Terminal 2: gerar carga HTTP
+make k8s-hpa-test
+```
 
 ## Testes e Qualidade de Código
 
@@ -230,10 +302,13 @@ O cliente acompanha a OS logado (usuário com perfil Cliente, só as próprias O
 │   └── Identity/           # Contexto: Autenticação
 ├── tests/{Unit,Integration,Feature}
 ├── docker/                 # Dockerfile (multi-stage), nginx, init do Postgres
+├── k8s/                    # Manifestos Kubernetes (Deployment, Service, ConfigMap, Secret, HPA, CronJob, Job, Ingress)
 ├── docs/
 │   ├── ddd/                # Event Storming, diagramas, linguagem ubíqua
-│   └── adr/                # Architecture Decision Records
-└── .github/                # CI, Dependabot, templates de PR/issue
+│   ├── k8s/                # Arquitetura Kubernetes, guia de deploy, HPA e CI/CD
+│   ├── security/           # Evidências de segurança, OWASP Top 10 e hardening K8s
+│   └── adr/                # Architecture Decision Records (0001 PostgreSQL, 0002 Kubernetes)
+└── .github/                # Pipeline CI/CD (build, testes, Trivy, GHCR e deploy K8s), Dependabot, templates
 ```
 
 ## Análise de vulnerabilidades

@@ -29,3 +29,12 @@ Evidência da versão entregue. A análise roda automaticamente em **todo PR e p
 | A10 SSRF | A API não faz requisições a URLs informadas pelo usuário | — |
 
 **Dados sensíveis (LGPD):** CPF/CNPJ e placa validados por Objetos de Valor ([`Document`](../../src/Shared/Domain/ValueObject/Document.php), [`LicensePlate`](../../src/Shared/Domain/ValueObject/LicensePlate.php)); o acompanhamento público não devolve nome, documento, e-mail nem itens da OS.
+
+## Controles de segurança na infraestrutura (Kubernetes e CI/CD)
+
+| Camada | Controle aplicado | Onde |
+|---|---|---|
+| **Hardening de Pods** | `runAsNonRoot: true` (`www-data` UID 82, `nginx` UID 101, `postgres` UID 70), `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `capabilities.drop: ["ALL"]`, `seccompProfile: RuntimeDefault` e `automountServiceAccountToken: false` | [`k8s/deployment.yaml`](../../k8s/deployment.yaml), [`k8s/postgres.yaml`](../../k8s/postgres.yaml), [`k8s/job-migrate.yaml`](../../k8s/job-migrate.yaml), [`k8s/cronjob-scheduler.yaml`](../../k8s/cronjob-scheduler.yaml) |
+| **Gestão de Segredos** | Chaves (`APP_KEY`, `JWT_SECRET`), senha do banco e tokens de serviços externos (`MAIL_*`, `RESEND_API_KEY`, `POSTMARK_API_KEY`) isolados em `Secret` fora do Git (`k8s/secret.yaml` bloqueado no `.gitignore`) | [`k8s/secret.example.yaml`](../../k8s/secret.example.yaml), [`.gitignore`](../../.gitignore) |
+| **Proteção contra DoS / Exaustão** | `resources.requests` e `resources.limits` de CPU e memória definidos em todos os containers + escalabilidade automática via `HorizontalPodAutoscaler` (`autoscaling/v2`) | [`k8s/deployment.yaml`](../../k8s/deployment.yaml), [`k8s/hpa.yaml`](../../k8s/hpa.yaml) |
+| **Supply Chain & CI/CD** | Actions 100% fixadas por SHA de commit; scan Trivy tanto no repositório (`vuln,secret,misconfig` cobrindo `k8s/*.yaml`) quanto na imagem Docker `prod` antes do push ao GHCR; `GITHUB_TOKEN` com escopo mínimo por job | [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) |
