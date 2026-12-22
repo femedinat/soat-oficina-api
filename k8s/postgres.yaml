@@ -1,0 +1,139 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: oficina-postgres-pvc
+  namespace: oficina
+  labels:
+    app.kubernetes.io/name: oficina-postgres
+    app.kubernetes.io/component: database
+    app.kubernetes.io/part-of: soat-oficina
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: oficina-postgres
+  namespace: oficina
+  labels:
+    app.kubernetes.io/name: oficina-postgres
+    app.kubernetes.io/component: database
+    app.kubernetes.io/part-of: soat-oficina
+spec:
+  serviceName: oficina-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: oficina-postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: oficina-postgres
+        app.kubernetes.io/component: database
+        app.kubernetes.io/part-of: soat-oficina
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: postgres
+              containerPort: 5432
+              protocol: TCP
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+            - name: POSTGRES_DB
+              valueFrom:
+                configMapKeyRef:
+                  name: oficina-config
+                  key: DB_DATABASE
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: oficina-secret
+                  key: DB_USERNAME
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: oficina-secret
+                  key: DB_PASSWORD
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 6
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          volumeMounts:
+            - name: pgdata
+              mountPath: /var/lib/postgresql/data
+            - name: postgres-run
+              mountPath: /run/postgresql
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: pgdata
+          persistentVolumeClaim:
+            claimName: oficina-postgres-pvc
+        - name: postgres-run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: oficina-postgres
+  namespace: oficina
+  labels:
+    app.kubernetes.io/name: oficina-postgres
+    app.kubernetes.io/component: database
+    app.kubernetes.io/part-of: soat-oficina
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: oficina-postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+      protocol: TCP

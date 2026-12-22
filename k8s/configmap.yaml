@@ -1,0 +1,112 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: oficina-config
+  namespace: oficina
+  labels:
+    app.kubernetes.io/name: oficina-api
+    app.kubernetes.io/part-of: soat-oficina
+data:
+  APP_NAME: "Oficina API"
+  APP_ENV: "production"
+  APP_DEBUG: "false"
+  APP_URL: "http://localhost:8080"
+  APP_LOCALE: "pt_BR"
+  APP_FALLBACK_LOCALE: "pt_BR"
+  APP_TIMEZONE: "America/Sao_Paulo"
+
+  # Logs em stderr para coleta nativa pelo Kubernetes (kubectl logs)
+  LOG_CHANNEL: "stderr"
+  LOG_LEVEL: "info"
+
+  # Banco de dados PostgreSQL (aponta para o Service interno ou RDS/Cloud SQL externo)
+  DB_CONNECTION: "pgsql"
+  DB_HOST: "oficina-postgres"
+  DB_PORT: "5432"
+  DB_DATABASE: "oficina"
+
+  # Aplicação stateless nos Pods (cache compartilhado no PostgreSQL para rate-limit e locks)
+  SESSION_DRIVER: "array"
+  CACHE_STORE: "database"
+  QUEUE_CONNECTION: "sync"
+
+  # Configurações públicas do JWT (o segredo fica em oficina-secret)
+  JWT_TTL: "60"
+  JWT_REFRESH_TTL: "20160"
+  JWT_ALGO: "HS256"
+
+  # Serviço de notificação por e-mail (tokens/senhas ficam em oficina-secret)
+  MAIL_MAILER: "log"
+  MAIL_HOST: "smtp.mailtrap.io"
+  MAIL_PORT: "2525"
+  MAIL_FROM_ADDRESS: "nao-responda@oficina.local"
+  MAIL_FROM_NAME: "Oficina API"
+
+  # Caminhos graváveis em /tmp para compatibilidade com readOnlyRootFilesystem
+  VIEW_COMPILED_PATH: "/tmp"
+  APP_SERVICES_CACHE: "/tmp/services.php"
+  APP_PACKAGES_CACHE: "/tmp/packages.php"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: oficina-nginx-config
+  namespace: oficina
+  labels:
+    app.kubernetes.io/name: oficina-api
+    app.kubernetes.io/component: web
+    app.kubernetes.io/part-of: soat-oficina
+data:
+  nginx.conf: |
+    worker_processes auto;
+    pid /tmp/nginx.pid;
+    error_log /dev/stderr warn;
+
+    events {
+        worker_connections 1024;
+    }
+
+    http {
+        include /etc/nginx/mime.types;
+        default_type application/octet-stream;
+
+        client_body_temp_path /tmp/client_temp;
+        proxy_temp_path       /tmp/proxy_temp;
+        fastcgi_temp_path     /tmp/fastcgi_temp;
+        uwsgi_temp_path       /tmp/uwsgi_temp;
+        scgi_temp_path        /tmp/scgi_temp;
+
+        access_log /dev/stdout;
+        sendfile on;
+        keepalive_timeout 65;
+        server_tokens off;
+        client_max_body_size 10m;
+
+        server {
+            listen 8080;
+            server_name _;
+            root /var/www/html/public;
+            index index.php;
+
+            add_header X-Content-Type-Options "nosniff" always;
+            add_header X-Frame-Options "DENY" always;
+            add_header Referrer-Policy "no-referrer" always;
+
+            location / {
+                try_files $uri $uri/ /index.php?$query_string;
+            }
+
+            location ~ \.php$ {
+                fastcgi_pass 127.0.0.1:9000;
+                fastcgi_index index.php;
+                include /etc/nginx/fastcgi_params;
+                fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;
+                fastcgi_param DOCUMENT_ROOT $realpath_root;
+                fastcgi_hide_header X-Powered-By;
+            }
+
+            location ~ /\.(?!well-known) {
+                deny all;
+            }
+        }
+    }
