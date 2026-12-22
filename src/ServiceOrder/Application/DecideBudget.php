@@ -31,6 +31,27 @@ final readonly class DecideBudget
         }, $customerScope);
     }
 
+    /**
+     * Ponto único para decisões vindas de fora do painel (webhook do provedor de aprovação, link do e-mail):
+     * aplica ao pedido que estiver pendente, orçamento inicial ou reparo adicional, decidido já com a OS bloqueada.
+     */
+    public function decide(string $orderId, BudgetDecision $decision, ?string $customerScope = null): ServiceOrderView
+    {
+        return $this->command->run($orderId, function (ServiceOrder $order, DateTimeImmutable $now) use ($decision): void {
+            $additional = $order->isAwaitingAdditionalApproval();
+
+            if ($decision === BudgetDecision::REJECTED) {
+                $additional ? $order->refuseAdditionalRepair($now) : $order->rejectBudget($now);
+
+                return;
+            }
+
+            $toReserve = $order->pendingParts();
+            $additional ? $order->authorizeAdditionalRepair($now) : $order->approveBudget($now);
+            $this->reserve($order, $toReserve);
+        }, $customerScope);
+    }
+
     public function reject(string $orderId, ?string $customerScope = null): ServiceOrderView
     {
         return $this->command->run($orderId, static fn (ServiceOrder $order, DateTimeImmutable $now) => $order->rejectBudget($now), $customerScope);

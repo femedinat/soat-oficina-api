@@ -36,8 +36,10 @@ final class ServiceOrderController extends Controller
     /**
      * Listar ordens de serviço
      *
-     * Mais recentes primeiro. Filtros: `status`, `customer_id`, `vehicle_id`. Para o perfil Cliente,
-     * a lista traz só as OS dele, qualquer que seja o filtro.
+     * Fila de trabalho da oficina: Em execução > Aguardando aprovação > Em diagnóstico > Recebida e,
+     * dentro de cada status, as mais antigas primeiro. Finalizadas, entregues e canceladas ficam fora da
+     * listagem (exclusão lógica: continuam gravadas e aparecem se filtradas por `status`).
+     * Filtros: `status`, `customer_id`, `vehicle_id`. Para o perfil Cliente, só as OS dele.
      *
      * @response array{data: list<array{id: string, status: string, status_label: string, customer_id: string, vehicle_id: string, budget: array{total: string}}>, meta: array{page: int, per_page: int, total: int, last_page: int}}
      */
@@ -74,12 +76,15 @@ final class ServiceOrderController extends Controller
     /**
      * Abrir ordem de serviço
      *
-     * Identifica o cliente pelo CPF/CNPJ e o veículo pela placa. Placa nova é cadastrada já vinculada
-     * ao cliente (marca, modelo e ano obrigatórios nesse caso). A OS nasce "Recebida".
+     * Recebe cliente, veículo, serviços e peças/insumos em uma única chamada e devolve a OS criada
+     * (`data.id` é a identificação única). Cliente é identificado pelo CPF/CNPJ (nome e e-mail cadastram
+     * um cliente novo); veículo pela placa (marca, modelo e ano cadastram um veículo novo). Sem itens, a OS
+     * nasce "Recebida"; com itens, já entra "Em diagnóstico". Tudo ou nada: serviço inativo ou peça sem
+     * estoque recusam a abertura inteira (422). O campo `document` na raiz continua aceito (Fase 1).
      */
     public function store(OpenServiceOrderRequest $request, OpenServiceOrder $open): JsonResponse
     {
-        return (new ServiceOrderResource($open->execute((string) $request->validated('document'), $request->vehicleData())))
+        return (new ServiceOrderResource($open->execute($request->toInput())))
             ->response()
             ->setStatusCode(Response::HTTP_CREATED);
     }
@@ -92,6 +97,28 @@ final class ServiceOrderController extends Controller
     public function show(string $order, Request $request, FindServiceOrder $find): ServiceOrderResource
     {
         return new ServiceOrderResource($find->execute($order, $this->customerScope($request)));
+    }
+
+    /**
+     * Consultar status da ordem de serviço
+     *
+     * Situação atual da OS (Recebida, Em diagnóstico, Aguardando aprovação, Em execução, Finalizada,
+     * Entregue ou Cancelada), desde quando está nela e, se houver, a aprovação pendente.
+     *
+     * @response array{data: array{id: string, status: string, status_label: string, since: string|null, pending_approval: array{type: string, total: string, deadline: string|null}|null}}
+     */
+    public function status(string $order, Request $request, FindServiceOrder $find): JsonResponse
+    {
+        $view = $find->execute($order, $this->customerScope($request));
+        $last = $view->history === [] ? null : $view->history[array_key_last($view->history)];
+
+        return response()->json(['data' => [
+            'id' => $view->id,
+            'status' => $view->status,
+            'status_label' => $view->statusLabel,
+            'since' => $last['occurred_at'] ?? null,
+            'pending_approval' => $view->pendingApproval,
+        ]]);
     }
 
     /**

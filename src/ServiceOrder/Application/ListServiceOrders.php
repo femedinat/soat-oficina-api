@@ -10,7 +10,12 @@ use Oficina\ServiceOrder\Domain\ServiceOrderRepository;
 use Oficina\ServiceOrder\Domain\ServiceOrderStatus;
 use Oficina\Shared\Application\Page;
 
-/** Caso de uso: listar OS (mais recentes primeiro). O escopo do cliente sobrepõe qualquer filtro de cliente. */
+/**
+ * Caso de uso: listar OS na ordem da fila de trabalho da oficina (Fase 2):
+ * Em execução > Aguardando aprovação > Em diagnóstico > Recebida e, no mesmo status, mais antigas primeiro.
+ * Sem filtro de status, Finalizada, Entregue e Cancelada ficam fora (exclusão lógica, nada é apagado);
+ * com `status` explícito, o histórico continua consultável. O escopo do cliente sobrepõe qualquer filtro de cliente.
+ */
 final readonly class ListServiceOrders
 {
     public const int MAX_PER_PAGE = 100;
@@ -30,6 +35,7 @@ final readonly class ListServiceOrders
             status: $status === null ? null : ServiceOrderStatus::parse($status),
             customerId: $customerScope ?? $customerId,
             vehicleId: $vehicleId,
+            statuses: $status === null ? ServiceOrderStatus::workQueue() : [],
         );
 
         $result = $this->orders->paginate(max(1, $page), min(max(1, $perPage), self::MAX_PER_PAGE), $filter);

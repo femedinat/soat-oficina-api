@@ -9,8 +9,11 @@ use Oficina\Customer\Interfaces\Http\CustomerController;
 use Oficina\Identity\Interfaces\Http\AuthController;
 use Oficina\Identity\Interfaces\Http\UserController;
 use Oficina\Inventory\Interfaces\Http\InventoryItemController;
+use Oficina\ServiceOrder\Interfaces\Http\BudgetEmailLinkController;
+use Oficina\ServiceOrder\Interfaces\Http\BudgetWebhookController;
 use Oficina\ServiceOrder\Interfaces\Http\ServiceOrderController;
 use Oficina\ServiceOrder\Interfaces\Http\TrackServiceOrderController;
+use Oficina\ServiceOrder\Interfaces\Http\VerifyBudgetWebhookSignature;
 
 Route::prefix('auth')->group(function (): void {
     Route::post('login', [AuthController::class, 'login'])->middleware('throttle:10,1');
@@ -26,6 +29,17 @@ Route::prefix('auth')->group(function (): void {
 Route::get('public/service-orders/{order}', TrackServiceOrderController::class)
     ->whereUuid('order')
     ->middleware('throttle:20,1');
+
+// Aprovação/recusa pelo link assinado do e-mail (GET confirma, POST decide). Sem login: a assinatura é a credencial.
+Route::match(['get', 'post'], 'public/service-orders/{order}/budget/{decision}', BudgetEmailLinkController::class)
+    ->name('service-orders.budget-link')
+    ->whereUuid('order')
+    ->whereIn('decision', ['aprovar', 'recusar'])
+    ->middleware('throttle:20,1');
+
+// Notificação externa de aprovação/recusa do orçamento: autenticada por HMAC-SHA256, não por JWT.
+Route::post('webhooks/budget-decisions', BudgetWebhookController::class)
+    ->middleware(['throttle:60,1', VerifyBudgetWebhookSignature::class]);
 
 Route::middleware('auth:api')->group(function (): void {
     Route::middleware('role:administrator,mechanic')->group(function (): void {
@@ -107,6 +121,7 @@ Route::middleware('auth:api')->group(function (): void {
         Route::middleware('role:administrator,mechanic,customer')->group(function (): void {
             Route::get('/', 'index');
             Route::get('{order}', 'show');
+            Route::get('{order}/status', 'status');
         });
 
         Route::middleware('role:administrator,customer')->group(function (): void {

@@ -22,7 +22,9 @@ use Oficina\Inventory\Domain\InventoryItemRepository;
 use Oficina\Inventory\Domain\Sku;
 use Oficina\ServiceOrder\Application\AddPartToOrder;
 use Oficina\ServiceOrder\Application\AddServiceToOrder;
+use Oficina\ServiceOrder\Application\CustomerData;
 use Oficina\ServiceOrder\Application\OpenServiceOrder;
+use Oficina\ServiceOrder\Application\OpenServiceOrderInput;
 use Oficina\ServiceOrder\Application\SendBudget;
 use Oficina\ServiceOrder\Application\VehicleData;
 use Oficina\ServiceOrder\Infrastructure\ServiceOrderModel;
@@ -128,10 +130,10 @@ class DatabaseSeeder extends Seeder
             return;
         }
 
-        $orderId = app(OpenServiceOrder::class)->execute(
-            self::DEMO_CUSTOMER_DOCUMENT,
+        $orderId = app(OpenServiceOrder::class)->execute(new OpenServiceOrderInput(
+            new CustomerData(self::DEMO_CUSTOMER_DOCUMENT),
             new VehicleData(self::DEMO_LICENSE_PLATE, 'Volkswagen', 'Gol', 2019, 'Prata', 85000),
-        )->id;
+        ))->id;
 
         $oilChange = (string) ServiceModel::query()->where('code', 'TROCA-OLEO')->value('id');
         $result = app(AddServiceToOrder::class)->execute($orderId, $oilChange);

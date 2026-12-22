@@ -37,4 +37,11 @@ return [
         ],
     ],
 
+    // Aprovação/recusa de orçamento vinda de sistema externo (webhook assinado com HMAC-SHA256).
+    // Sem segredo configurado o endpoint responde 503 (falha fechada, nunca aceita sem assinatura).
+    'budget_webhook' => [
+        'secret' => env('BUDGET_WEBHOOK_SECRET'),
+        'tolerance_seconds' => (int) env('BUDGET_WEBHOOK_TOLERANCE', 300),
+    ],
+
 ];

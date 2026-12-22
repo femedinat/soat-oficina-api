@@ -14,4 +14,7 @@ interface ServiceOrderNotifier
     public function readyForPickup(CustomerSnapshot $customer, string $orderId): void;
 
     public function canceled(CustomerSnapshot $customer, string $orderId, string $reason): void;
+
+    /** Atualização de status sem e-mail específico (Recebida, Em diagnóstico, Em execução, Entregue). */
+    public function statusChanged(CustomerSnapshot $customer, string $orderId, string $statusLabel): void;
 }
