@@ -16,7 +16,7 @@ interface ServiceOrderRepository
     /** SELECT ... FOR UPDATE: use dentro de uma transação. */
     public function lockById(ServiceOrderId $id): ?ServiceOrder;
 
-    /** @return Page<ServiceOrder> mais recentes primeiro */
+    /** @return Page<ServiceOrder> por prioridade na fila de trabalho (ServiceOrderStatus::workQueue) e, no mesmo status, mais antigas primeiro */
     public function paginate(int $page, int $perPage, ServiceOrderFilter $filter): Page;
 
     /** @return list<ServiceOrderId> OS aguardando aprovação com o prazo vencido em $now */

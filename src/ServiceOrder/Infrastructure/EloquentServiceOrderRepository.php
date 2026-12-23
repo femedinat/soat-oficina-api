@@ -124,11 +124,18 @@ final class EloquentServiceOrderRepository implements ServiceOrderRepository
     {
         $query = ServiceOrderModel::query()
             ->when($filter->status !== null, static fn ($q) => $q->where('status', $filter->status?->value))
+            ->when($filter->statuses !== [], static fn ($q) => $q->whereIn('status', array_map(static fn (ServiceOrderStatus $s): string => $s->value, $filter->statuses)))
             ->when($filter->customerId !== null, static fn ($q) => $q->where('customer_id', $filter->customerId))
             ->when($filter->vehicleId !== null, static fn ($q) => $q->where('vehicle_id', $filter->vehicleId));
 
         $total = (clone $query)->count();
-        $models = $query->with(self::RELATIONS)->orderByDesc('opened_at')->orderBy('id')->forPage($page, $perPage)->get();
+        [$prioritySql, $priorityBindings] = self::queuePriorityOrder();
+        $models = $query->with(self::RELATIONS)
+            ->orderByRaw($prioritySql, $priorityBindings)
+            ->orderBy('opened_at')
+            ->orderBy('id')
+            ->forPage($page, $perPage)
+            ->get();
 
         return new Page(
             $models->map(fn (ServiceOrderModel $model): ServiceOrder => $this->toEntity($model))->values()->all(),
@@ -193,6 +200,25 @@ final class EloquentServiceOrderRepository implements ServiceOrderRepository
             $model->cancellation_reason === null ? null : CancellationReason::from($model->cancellation_reason),
             $model->awaiting_additional_approval,
         );
+    }
+
+    /**
+     * ORDER BY da fila de trabalho gerado a partir do domínio (fonte única da prioridade).
+     * Status fora da fila (só aparecem quando filtrados explicitamente) vão para o fim.
+     * Status vão por binding; as posições são inteiros gerados pelo próprio código.
+     *
+     * @return array{0: string, 1: list<string>}
+     */
+    private static function queuePriorityOrder(): array
+    {
+        $cases = [];
+        $bindings = [];
+        foreach (ServiceOrderStatus::workQueue() as $status) {
+            $cases[] = sprintf('WHEN ? THEN %d', (int) $status->queuePriority());
+            $bindings[] = $status->value;
+        }
+
+        return [sprintf('CASE status %s ELSE %d END', implode(' ', $cases), count($cases)), $bindings];
     }
 
     private static function date(?DateTimeImmutable $date): ?string

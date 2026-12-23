@@ -68,6 +68,26 @@ enum ServiceOrderStatus: string
         return $this === self::DELIVERED || $this === self::CANCELED;
     }
 
+    /**
+     * Fila de trabalho da oficina (listagem padrão da Fase 2): Em execução > Aguardando aprovação >
+     * Em diagnóstico > Recebida. Finalizada, Entregue e Cancelada já saíram da fila (exclusão lógica:
+     * continuam no banco e podem ser consultadas filtrando pelo status).
+     *
+     * @return list<self> em ordem de prioridade
+     */
+    public static function workQueue(): array
+    {
+        return [self::IN_PROGRESS, self::AWAITING_APPROVAL, self::IN_DIAGNOSIS, self::RECEIVED];
+    }
+
+    /** Posição na fila de trabalho (0 = mais prioritária); fora da fila, null. */
+    public function queuePriority(): ?int
+    {
+        $position = array_search($this, self::workQueue(), true);
+
+        return $position === false ? null : $position;
+    }
+
     public static function parse(string $value): self
     {
         return self::tryFrom(strtoupper(trim($value)))

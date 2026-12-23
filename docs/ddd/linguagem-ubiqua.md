@@ -33,43 +33,6 @@ Conforme mapeado na documentação DDD do projeto (Página 8 de [`event-storming
 | 21 | **Peça Padrão** | Peça/insumo normalmente usada num serviço, sugerida quando o serviço entra na OS. | Catálogo | [`StandardPart`](../../src/Catalog/Domain/StandardPart.php) |
 | 22 | **Reserva de Estoque** | Separação das peças de uma OS na aprovação do orçamento (tudo ou nada); vira baixa nos Serviços Finalizados ou é liberada se a OS for cancelada. | Estoque | [`StockReservation`](../../src/Inventory/Domain/StockReservation.php) |
 | 23 | **Tempo de Execução** | Tempo entre a aprovação do orçamento e os Serviços Finalizados. A média por serviço é comparada ao tempo estimado do catálogo. | Atendimento | [`GetExecutionTimeReport`](../../src/ServiceOrder/Application/GetExecutionTimeReport.php) |
-
-### Por que o status *Cancelada* (extensão aos 6 status do enunciado)
-
-O enunciado lista *Recebida, Em diagnóstico, Aguardando aprovação, Em execução, Finalizada* e *Entregue*. No Event Storming o grupo acrescentou **Cancelada** como status final porque, sem ele, um orçamento rejeitado (ou sem resposta em 48 h) teria de passar por *Finalizada → Entregue*. Isso diria que a OS foi executada quando não foi, e entraria no cálculo do tempo médio de execução. Com *Cancelada*, o histórico fica fiel, o veículo vai para a fila de retirada e o motivo fica registrado (*Orçamento rejeitado pelo cliente*, *Orçamento sem resposta no prazo de aprovação* ou *Cancelada pela oficina*).
-
----
-
-## 2. Subdomínios e Bounded Contexts
-
-Conforme o Mapa de Contextos (Página 2 de [`diagramas.pdf`](diagramas.pdf)):
-
-1. **Contexto de Atendimento (*Core Domain*)**:
-   - Criação da Ordem de Serviço (OS), Orçamentação automática, Aprovação/Rejeição e Acompanhamento em tempo real da execução.
-   - Namespace: `Oficina\ServiceOrder` (`src/ServiceOrder`).
-2. **Contexto de Estoque (*Support Domain*)**:
-   - Gestão de Peças e Insumos, controle de disponibilidade, reserva e baixa de estoque.
-   - Namespace: `Oficina\Inventory` (`src/Inventory`).
-3. **Contexto Administrativo (*Generic Domain*)**:
-   - Gestão de Clientes (`CPF/CNPJ`), Veículos (`Placa`, marca, modelo, ano) e Catálogo de Serviços.
-   - Namespaces: `Oficina\Customer` (`src/Customer`) e `Oficina\Catalog` (`src/Catalog`).
-4. **Módulo de Segurança (*Security / Auth*)**:
-   - Autenticação JWT para proteger as APIs administrativas.
-   - Namespace: `Oficina\Identity` (`src/Identity`).
-5. **Shared Kernel**:
-   - Objetos de Valor e Exceções de Domínio compartilhadas entre contextos ([`Document`](../../src/Shared/Domain/ValueObject/Document.php), [`DocumentType`](../../src/Shared/Domain/ValueObject/DocumentType.php), [`LicensePlate`](../../src/Shared/Domain/ValueObject/LicensePlate.php), [`DomainException`](../../src/Shared/Domain/Exception/DomainException.php), [`InvalidValueException`](../../src/Shared/Domain/Exception/InvalidValueException.php)).
-   - Namespace: `Oficina\Shared` (`src/Shared`).
-
----
-
-## 3. Agregados, Entidades e Objetos de Valor
-
-Conforme o Diagrama Tático de Agregados (Página 3 de [`diagramas.pdf`](diagramas.pdf)):
-
-| Elemento | Classificação DDD | Contexto | Objetos de Valor / Entidades Internas | Identificador de Referência Externa |
-|---|---|---|---|---|
-| **Ordem de Serviço** | Raiz de Agregado (*Aggregate Root*) | Atendimento | Entidades internas: `Item Serviço` ([`ServiceLine`](../../src/ServiceOrder/Domain/ServiceLine.php)), `Item Insumo/Peça` ([`PartLine`](../../src/ServiceOrder/Domain/PartLine.php))<br>Objetos de Valor: `StatusOS` ([`ServiceOrderStatus`](../../src/ServiceOrder/Domain/ServiceOrderStatus.php)), `Valor Orçamento` ([`Budget`](../../src/ServiceOrder/Domain/Budget.php)) | Referencia `cliente_id`, `veiculo_id` e `item_id` por ID |
-| **Cliente** | Raiz de Agregado (*Aggregate Root*) | Administrativo (`Customer`) | Objetos de Valor: `CpfCnpj` ([`Document`](../../src/Shared/Domain/ValueObject/Document.php)), [`Email`](../../src/Shared/Domain/ValueObject/Email.php), [`Phone`](../../src/Customer/Domain/Phone.php) | `cliente_id` (UUID) |
-| **Veículo** | Raiz de Agregado (*Aggregate Root*) | Administrativo (`Customer`) | Objeto de Valor: `Placa` ([`LicensePlate`](../../src/Shared/Domain/ValueObject/LicensePlate.php)) | `veiculo_id` (UUID) |
-| **Item Insumo / Peça** | Raiz de Agregado (*Aggregate Root*) | Estoque (`Inventory`) | Quantidade em estoque, preço unitário | `item_id` (UUID) |
-| **Serviço** | Raiz de Agregado (*Aggregate Root*) | Catálogo (`Catalog`) | Preço da mão de obra, tempo estimado, entidade interna `Peça Padrão` | `servico_id` (UUID) |
+| 24 | **Fila de Trabalho** | Ordem em que a oficina enxerga as OS abertas: *Em execução* > *Aguardando aprovação* > *Em diagnóstico* > *Recebida* e, no mesmo status, as mais antigas primeiro. *Finalizada*, *Entregue* e *Cancelada* saem da fila (exclusão lógica: continuam gravadas). | Atendimento | [`ServiceOrderStatus::workQueue()`](../../src/ServiceOrder/Domain/ServiceOrderStatus.php) |
+| 25 | **Decisão do Orçamento** | Resposta do cliente (*Aprovado* ou *Recusado*) a um pedido de aprovação, venha do painel, do link do e-mail ou de um sistema externo (webhook). Vale para o orçamento inicial ou para o reparo adicional pendente. | Atendimento | [`BudgetDecision`](../../src/ServiceOrder/Application/BudgetDecision.php) + `DecideBudget::decide()` |
+| 26 | **Abertura Completa** | Abertura da OS em uma única operação com cliente, veículo, serviços e peças; cliente ou veículo novos são cadastrados na hora. Tudo ou nada. | Atendimento | [`OpenServiceOrder`](../../src/ServiceOrder/Application/OpenServiceOrder.php) |

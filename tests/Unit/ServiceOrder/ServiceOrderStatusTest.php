@@ -88,4 +88,19 @@ final class ServiceOrderStatusTest extends TestCase
         $finals = array_filter(S::cases(), static fn (S $s): bool => $s->isFinal());
         self::assertSame([S::DELIVERED, S::CANCELED], array_values($finals));
     }
+
+    public function test_work_queue_follows_the_phase_two_priority(): void
+    {
+        self::assertSame([S::IN_PROGRESS, S::AWAITING_APPROVAL, S::IN_DIAGNOSIS, S::RECEIVED], S::workQueue());
+        self::assertSame(0, S::IN_PROGRESS->queuePriority());
+        self::assertSame(3, S::RECEIVED->queuePriority());
+    }
+
+    public function test_finished_delivered_and_canceled_leave_the_work_queue(): void
+    {
+        foreach ([S::COMPLETED, S::DELIVERED, S::CANCELED] as $closed) {
+            self::assertNull($closed->queuePriority());
+            self::assertNotContains($closed, S::workQueue());
+        }
+    }
 }
