@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Oficina\Catalog\Interfaces\Http;
 
+use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Oficina\Catalog\Application\ServiceView;
 
@@ -15,7 +16,7 @@ final class ServiceResource extends JsonResource
     /**
      * @return array{id: string, code: string, name: string, description: string|null, category: string|null, labor_price: string, labor_price_cents: int, estimated_minutes: int, standard_parts: list<array{inventory_item_id: string, quantity: string}>, active: bool}
      */
-    public function toArray($request): array
+    public function toArray(Request $request): array
     {
         return [
             'id' => $this->resource->id,

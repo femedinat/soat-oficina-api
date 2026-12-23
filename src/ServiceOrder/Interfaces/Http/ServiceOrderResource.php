@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Oficina\ServiceOrder\Interfaces\Http;
 
+use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Oficina\ServiceOrder\Application\ServiceOrderView;
 
@@ -25,7 +26,7 @@ final class ServiceOrderResource extends JsonResource
      *     history: list<array{status: string, label: string, occurred_at: string}>
      * }
      */
-    public function toArray($request): array
+    public function toArray(Request $request): array
     {
         $order = $this->resource;
 

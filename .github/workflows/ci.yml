@@ -1,17 +1,18 @@
-name: CI
+name: CI/CD
 
 on:
   pull_request:
   push:
     branches: [main, develop]
+  workflow_dispatch:
 
-# Menor privilégio por padrão
+# Menor privilégio por padrão (jobs de push/deploy elevam apenas o escopo necessário)
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   PHP_VERSION: "8.4"
@@ -138,3 +139,189 @@ jobs:
           name: security-report
           path: security-report.txt
           retention-days: 90
+
+  docker:
+    name: Build & publicação da imagem Docker
+    needs: [quality, tests, security]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+
+      - name: Definir metadados da imagem
+        run: |
+          IMAGE_NAME=$(echo "ghcr.io/${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          echo "IMAGE_NAME=${IMAGE_NAME}" >> "${GITHUB_ENV}"
+          echo "IMAGE_TAG=${GITHUB_SHA}" >> "${GITHUB_ENV}"
+
+      - name: Build da imagem de produção (--target prod)
+        run: |
+          docker build \
+            --target prod \
+            --file docker/php/Dockerfile \
+            --tag "${IMAGE_NAME}:${IMAGE_TAG}" \
+            --tag "${IMAGE_NAME}:latest" \
+            .
+
+      - name: Scan de vulnerabilidades da imagem Docker (Trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Validar sintaxe dos manifestos Kubernetes (Kustomize + YAML)
+        run: |
+          kubectl kustomize k8s > /dev/null
+          python3 -c 'import glob, yaml; [list(yaml.safe_load_all(open(f, encoding="utf-8"))) for f in glob.glob("k8s/*.yaml")]; print("Todos os manifestos YAML em k8s/ sao validos.")'
+
+      - name: Publicar imagem no GitHub Container Registry (GHCR)
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "${GHCR_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          docker push "${IMAGE_NAME}:${IMAGE_TAG}"
+          if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+            docker push "${IMAGE_NAME}:latest"
+          fi
+
+  deploy:
+    name: Deploy no Kubernetes (Banco + Aplicação)
+    needs: [docker]
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+
+      - name: Configurar acesso ao cluster Kubernetes
+        env:
+          KUBE_CONFIG_B64: ${{ secrets.KUBE_CONFIG }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          IMAGE_NAME=$(echo "ghcr.io/${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          echo "IMAGE_NAME=${IMAGE_NAME}" >> "${GITHUB_ENV}"
+          echo "IMAGE_TAG=${GITHUB_SHA}" >> "${GITHUB_ENV}"
+
+          if [ -n "${KUBE_CONFIG_B64}" ]; then
+            echo "Conectando ao cluster Kubernetes remoto via secret KUBE_CONFIG..."
+            mkdir -p "${HOME}/.kube"
+            echo "${KUBE_CONFIG_B64}" | base64 -d > "${HOME}/.kube/config"
+            chmod 600 "${HOME}/.kube/config"
+            echo "CLUSTER_MODE=remote" >> "${GITHUB_ENV}"
+          else
+            echo "Secret KUBE_CONFIG não configurado: provisionando cluster Kind para validação E2E do deploy..."
+            kind create cluster --name oficina-ci --wait 60s
+            echo "${GHCR_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+            docker pull "${IMAGE_NAME}:${GITHUB_SHA}"
+            kind load docker-image "${IMAGE_NAME}:${GITHUB_SHA}" --name oficina-ci
+            echo "CLUSTER_MODE=kind" >> "${GITHUB_ENV}"
+          fi
+          kubectl cluster-info
+
+      - name: Aplicar Namespace, ConfigMap e Secrets
+        env:
+          SECRET_APP_KEY: ${{ secrets.APP_KEY }}
+          SECRET_JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          SECRET_DB_USERNAME: ${{ secrets.DB_USERNAME }}
+          SECRET_DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          SECRET_MAIL_USERNAME: ${{ secrets.MAIL_USERNAME }}
+          SECRET_MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
+          SECRET_RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          SECRET_POSTMARK_API_KEY: ${{ secrets.POSTMARK_API_KEY }}
+        run: |
+          kubectl apply -f k8s/namespace.yaml
+          kubectl apply -f k8s/configmap.yaml
+
+          if [ -n "${SECRET_APP_KEY}" ] && [ -n "${SECRET_JWT_SECRET}" ] && [ -n "${SECRET_DB_PASSWORD}" ]; then
+            kubectl create secret generic oficina-secret \
+              --namespace=oficina \
+              --from-literal=APP_KEY="${SECRET_APP_KEY}" \
+              --from-literal=JWT_SECRET="${SECRET_JWT_SECRET}" \
+              --from-literal=DB_USERNAME="${SECRET_DB_USERNAME:-oficina}" \
+              --from-literal=DB_PASSWORD="${SECRET_DB_PASSWORD}" \
+              --from-literal=MAIL_USERNAME="${SECRET_MAIL_USERNAME}" \
+              --from-literal=MAIL_PASSWORD="${SECRET_MAIL_PASSWORD}" \
+              --from-literal=RESEND_API_KEY="${SECRET_RESEND_API_KEY}" \
+              --from-literal=POSTMARK_API_KEY="${SECRET_POSTMARK_API_KEY}" \
+              --dry-run=client -o yaml | kubectl apply -f -
+          elif [ "${CLUSTER_MODE}" = "kind" ]; then
+            kubectl create secret generic oficina-secret \
+              --namespace=oficina \
+              --from-literal=APP_KEY="base64:$(openssl rand -base64 32)" \
+              --from-literal=JWT_SECRET="$(openssl rand -hex 32)" \
+              --from-literal=DB_USERNAME="oficina" \
+              --from-literal=DB_PASSWORD="$(openssl rand -hex 16)" \
+              --from-literal=MAIL_USERNAME="" \
+              --from-literal=MAIL_PASSWORD="" \
+              --from-literal=RESEND_API_KEY="" \
+              --from-literal=POSTMARK_API_KEY="" \
+              --dry-run=client -o yaml | kubectl apply -f -
+          elif ! kubectl get secret oficina-secret -n oficina >/dev/null 2>&1; then
+            echo "::error::Secret 'oficina-secret' não existe no cluster e os GitHub Secrets (APP_KEY, JWT_SECRET, DB_PASSWORD) não foram definidos."
+            exit 1
+          fi
+
+      - name: Deploy do banco de dados e execução das migrations
+        env:
+          USE_EXTERNAL_DB: ${{ vars.USE_EXTERNAL_DB }}
+        run: |
+          if [ "${USE_EXTERNAL_DB}" != "true" ]; then
+            kubectl apply -f k8s/postgres.yaml
+            kubectl rollout status statefulset/oficina-postgres -n oficina --timeout=120s
+          fi
+
+          kubectl delete job oficina-migrate -n oficina --ignore-not-found=true
+          sed "s|ghcr.io/femedinat/soat-oficina-api:1.0.0|${IMAGE_NAME}:${IMAGE_TAG}|g" k8s/job-migrate.yaml | kubectl apply -f -
+          kubectl wait --for=condition=complete job/oficina-migrate -n oficina --timeout=120s
+          kubectl logs job/oficina-migrate -n oficina
+
+      - name: Aplicar manifestos YAML da aplicação (Deployment, Service, HPA, CronJob, Ingress)
+        run: |
+          sed "s|ghcr.io/femedinat/soat-oficina-api:1.0.0|${IMAGE_NAME}:${IMAGE_TAG}|g" k8s/deployment.yaml | kubectl apply -f -
+          sed "s|ghcr.io/femedinat/soat-oficina-api:1.0.0|${IMAGE_NAME}:${IMAGE_TAG}|g" k8s/cronjob-scheduler.yaml | kubectl apply -f -
+          kubectl apply -f k8s/service.yaml
+          kubectl apply -f k8s/hpa.yaml
+          kubectl apply -f k8s/ingress.yaml
+
+          kubectl rollout status deployment/oficina-api -n oficina --timeout=180s
+          kubectl get pods,svc,hpa,cronjob -n oficina
+
+      - name: Verificação pós-deploy (Healthcheck /up)
+        run: |
+          kubectl port-forward svc/oficina-api 8080:80 -n oficina >/tmp/pf.log 2>&1 &
+          PF_PID=$!
+          trap "kill ${PF_PID} 2>/dev/null || true" EXIT
+
+          for i in $(seq 1 15); do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/up || true)
+            if [ "${STATUS}" = "200" ]; then
+              echo "✅ Healthcheck /up respondeu HTTP 200!"
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "::error::Healthcheck /up falhou (último HTTP status: ${STATUS})."
+          cat /tmp/pf.log || true
+          exit 1
+
+      - name: Diagnóstico em caso de falha e limpeza do cluster Kind
+        if: always()
+        run: |
+          if [ "${{ job.status }}" != "success" ]; then
+            kubectl get pods,events -n oficina || true
+            kubectl logs -l app.kubernetes.io/name=oficina-api -n oficina --all-containers --tail=100 || true
+          fi
+          if [ "${CLUSTER_MODE}" = "kind" ]; then
+            kind delete cluster --name oficina-ci || true
+          fi
